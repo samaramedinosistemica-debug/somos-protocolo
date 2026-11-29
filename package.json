@@ -6,5 +6,8 @@
     "dev": "cd apps/somos-app && npx vite --port 8080 --host 0.0.0.0 --strictPort",
     "build": "cd apps/somos-app && bun install --ignore-scripts --no-save && bun x vite build --outDir ../../dist --emptyOutDir",
     "build:dev": "cd apps/somos-app && bun install --ignore-scripts --no-save && bun x vite build --outDir ../../dist --emptyOutDir --mode development"
-  }
+  },
+  "workspaces": [
+    "apps/somos-app"
+  ]
 }
