@@ -4,7 +4,9 @@ import { Cpu, LayoutDashboard, Smartphone } from 'lucide-react';
 import { UserPassView } from './components/mobile/UserPassView';
 import { AdminDashboard } from './components/admin/AdminDashboard';
 import { initialLockState, lockReducer } from './components/twin/lockState';
+import { InstallAppButton } from './components/pwa/InstallAppButton';
 import { USE_MOCK, type AccessLogEvent } from './solana/anchorClient';
+import { useSolanaNetwork } from './solana/useSolanaNetwork';
 
 type ViewMode = 'mobile' | 'admin' | 'split';
 
@@ -13,6 +15,7 @@ export const App: React.FC = () => {
   const [logs, setLogs] = useState<AccessLogEvent[]>([]);
   const [latestEvent, setLatestEvent] = useState<AccessLogEvent | null>(null);
   const [lockState, lockDispatch] = useReducer(lockReducer, initialLockState);
+  const networkStatus = useSolanaNetwork();
 
   const appendLog = useCallback((event: AccessLogEvent) => {
     setLogs((previous) =>
@@ -55,8 +58,17 @@ export const App: React.FC = () => {
     onTransactionSent: handleTransactionSent,
     onTransactionConfirmed: handleTransactionConfirmed,
     onUnlockError: handleUnlockFailed,
-    unlockDisabled: lockState.phase === 'open',
+    unlockDisabled:
+      lockState.phase === 'open' ||
+      (!USE_MOCK && ['signing', 'transaction-sent', 'awaiting-relay'].includes(lockState.phase)),
   };
+
+  const networkLabel = {
+    checking: 'Checking Solana cluster…',
+    devnet: 'Solana Devnet • verified',
+    'wrong-cluster': 'Wrong Solana cluster',
+    error: 'Solana RPC unavailable',
+  }[networkStatus];
 
   return (
     <div className="min-h-screen bg-[#090D16] text-slate-100">
@@ -71,19 +83,28 @@ export const App: React.FC = () => {
                 SOMOS PROTOCOL
               </h1>
               <div className="flex items-center gap-2 text-[11px]">
-                <span className="inline-flex items-center gap-1 text-[#14F195]">
-                  <span className="h-1.5 w-1.5 rounded-full bg-[#14F195]" />
-                  Solana Devnet
+                <span
+                  className={`inline-flex items-center gap-1 ${
+                    networkStatus === 'devnet'
+                      ? 'text-[#14F195]'
+                      : networkStatus === 'wrong-cluster'
+                        ? 'text-red-400'
+                        : 'text-amber-400'
+                  }`}
+                >
+                  <span className={`h-1.5 w-1.5 rounded-full ${networkStatus === 'devnet' ? 'bg-[#14F195]' : networkStatus === 'wrong-cluster' ? 'bg-red-400' : 'bg-amber-400'}`} />
+                  {networkLabel}
                 </span>
                 <span className="text-slate-600">•</span>
                 <span className={USE_MOCK ? 'text-amber-400' : 'text-emerald-400'}>
-                  {USE_MOCK ? 'MOCK MODE (PRE-IDL)' : 'ON-CHAIN LIVE'}
+                  {USE_MOCK ? 'MOCK MODE (SIMULATION)' : 'ON-CHAIN LIVE'}
                 </span>
               </div>
             </div>
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex flex-wrap items-center gap-2">
+            <InstallAppButton />
             <div className="flex rounded-xl border border-slate-800 bg-[#111827] p-1 text-xs">
               <button
                 onClick={() => setView('mobile')}

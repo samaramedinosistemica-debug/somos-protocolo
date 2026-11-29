@@ -8,24 +8,26 @@ import {
 } from '@solana/web3.js';
 import type { AnchorWallet } from '@solana/wallet-adapter-react';
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import idl from './idl.json';
+import { PROGRAM_ID, USE_MOCK, requireProgramId } from './config';
+import {
+  assertDevnetConnection,
+  assertProgramExecutable,
+  getSolscanTransactionUrl,
+} from './network';
+import { parseSolanaAddress, type BasisPointSplit } from './validation';
+
+export { PROGRAM_ID, USE_MOCK } from './config';
 
 const env = (import.meta as unknown as { env: Record<string, string | undefined> }).env;
-
-export const USE_MOCK = env.VITE_USE_MOCK !== 'false';
-export const PROGRAM_ID = new PublicKey(
-  env.VITE_PROGRAM_ID || '11111111111111111111111111111111'
-);
+const MOCK_TX_ID = 'MOCK-NO-ON-CHAIN-TRANSACTION';
 
 export const supabase: SupabaseClient | null =
   env.VITE_SUPABASE_URL && env.VITE_SUPABASE_ANON_KEY
     ? createClient(env.VITE_SUPABASE_URL, env.VITE_SUPABASE_ANON_KEY)
     : null;
 
-export interface SplitConfig {
-  providerBps: number;
-  ownerBps: number;
-  treasuryBps: number;
-}
+export type SplitConfig = BasisPointSplit;
 
 export interface AccessLogEvent {
   id: string;
@@ -33,7 +35,7 @@ export interface AccessLogEvent {
   space_name: string;
   holder: string;
   tx_sig: string;
-  solscan_url: string;
+  solscan_url: string | null;
   amount_sol: number;
   split: {
     provider: number;
@@ -43,17 +45,25 @@ export interface AccessLogEvent {
   timestamp: number;
 }
 
-export const getSolscanUrl = (txSig: string): string =>
-  `https://solscan.io/tx/${txSig}?cluster=devnet`;
+export interface TransactionResult {
+  txSig: string;
+  solscanUrl: string | null;
+}
 
-const generateMockSig = (): string => {
-  const chars = '123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz';
-  let result = '';
-  for (let i = 0; i < 64; i++) {
-    result += chars.charAt(Math.floor(Math.random() * chars.length));
+export const getSolscanUrl = (txSig: string): string => getSolscanTransactionUrl(txSig);
+
+function validateContractString(value: string, label: string): void {
+  const length = new TextEncoder().encode(value).length;
+  if (length === 0 || length > 32) {
+    throw new Error(`${label} must contain between 1 and 32 UTF-8 bytes.`);
   }
-  return result;
-};
+}
+
+function validatePositiveSolAmount(value: number): void {
+  if (!Number.isFinite(value) || value <= 0) {
+    throw new Error('SOL amount must be a positive finite number.');
+  }
+}
 
 // =========================
 // BORSH & ANCHOR HELPERS (WEB3.JS PURO)
@@ -63,6 +73,13 @@ async function getAnchorDiscriminator(instructionName: string): Promise<Uint8Arr
   const preimage = new TextEncoder().encode(`global:${instructionName}`);
   const hashBuffer = await crypto.subtle.digest('SHA-256', preimage);
   return new Uint8Array(hashBuffer).slice(0, 8);
+}
+
+export async function getInstructionDiscriminator(idlInstructionName: string): Promise<Uint8Array> {
+  const instruction = idl.instructions.find((item) => item.name === idlInstructionName);
+  if (!instruction) throw new Error(`Instruction ${idlInstructionName} is missing from the official IDL.`);
+  const rustName = idlInstructionName.replace(/[A-Z]/g, (letter) => `_${letter.toLowerCase()}`);
+  return getAnchorDiscriminator(rustName);
 }
 
 function encodeString(str: string): Uint8Array {
@@ -112,6 +129,9 @@ async function sendAndConfirmInstruction(
   instruction: TransactionInstruction,
   onTransactionSent?: (txSig: string) => void
 ): Promise<string> {
+  await assertDevnetConnection(connection);
+  await assertProgramExecutable(connection, instruction.programId);
+
   const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
   const tx = new Transaction({
     feePayer: wallet.publicKey,
@@ -125,10 +145,13 @@ async function sendAndConfirmInstruction(
   });
   onTransactionSent?.(txSig);
 
-  await connection.confirmTransaction(
+  const confirmation = await connection.confirmTransaction(
     { signature: txSig, blockhash, lastValidBlockHeight },
     'confirmed'
   );
+  if (confirmation.value.err) {
+    throw new Error(`Solana transaction ${txSig} failed during confirmation.`);
+  }
 
   return txSig;
 }
@@ -136,7 +159,7 @@ async function sendAndConfirmInstruction(
 export const deriveSpacePda = (ownerPubkey: PublicKey, spaceId: string): PublicKey => {
   const [pda] = PublicKey.findProgramAddressSync(
     [Buffer.from('space'), ownerPubkey.toBytes(), Buffer.from(spaceId)],
-    PROGRAM_ID
+    requireProgramId()
   );
   return pda;
 };
@@ -144,7 +167,7 @@ export const deriveSpacePda = (ownerPubkey: PublicKey, spaceId: string): PublicK
 export const derivePassPda = (spacePda: PublicKey, passId: string): PublicKey => {
   const [pda] = PublicKey.findProgramAddressSync(
     [Buffer.from('pass'), spacePda.toBytes(), Buffer.from(passId)],
-    PROGRAM_ID
+    requireProgramId()
   );
   return pda;
 };
@@ -162,37 +185,28 @@ export async function createSpaceOnChain(params: {
   providerPubkey: string;
   treasuryPubkey: string;
   split: SplitConfig;
-}): Promise<{ txSig: string; solscanUrl: string; spacePda: string }> {
+}): Promise<{ txSig: string; solscanUrl: string | null; spacePda: string }> {
   const { connection, wallet, spaceId, deviceId, priceSol, providerPubkey, treasuryPubkey, split } =
     params;
 
   if (split.providerBps + split.ownerBps + split.treasuryBps !== 10000) {
     throw new Error('Split must equal exactly 10,000 basis points (100%).');
   }
+  validateContractString(spaceId, 'Space ID');
+  validateContractString(deviceId, 'Device ID');
+  validatePositiveSolAmount(priceSol);
+  const resolvedProvider = parseSolanaAddress(providerPubkey, 'Provider wallet');
+  const resolvedTreasury = parseSolanaAddress(treasuryPubkey, 'Treasury wallet');
 
   if (USE_MOCK) {
     await new Promise((resolve) => setTimeout(resolve, 600));
-    const txSig = generateMockSig();
-    return { txSig, solscanUrl: getSolscanUrl(txSig), spacePda: 'MockSpacePda11111111111111111' };
+    return { txSig: MOCK_TX_ID, solscanUrl: null, spacePda: 'MOCK-SPACE-NOT-ON-CHAIN' };
   }
 
-  if (!wallet) {
-    throw new Error('Connect your Phantom/Solflare wallet on Devnet first.');
-  }
-
+  if (!wallet) throw new Error('Connect your Phantom/Solflare wallet on Devnet first.');
   const priceLamports = BigInt(Math.round(priceSol * 1_000_000_000));
   const spacePda = deriveSpacePda(wallet.publicKey, spaceId);
-
-  const resolvedProvider =
-    providerPubkey === '11111111111111111111111111111111'
-      ? wallet.publicKey
-      : new PublicKey(providerPubkey);
-  const resolvedTreasury =
-    treasuryPubkey === '11111111111111111111111111111111'
-      ? wallet.publicKey
-      : new PublicKey(treasuryPubkey);
-
-  const discriminator = await getAnchorDiscriminator('create_space');
+  const discriminator = await getInstructionDiscriminator('createSpace');
   const data = concatBytes([
     discriminator,
     encodeString(spaceId),
@@ -204,7 +218,7 @@ export async function createSpaceOnChain(params: {
   ]);
 
   const ix = new TransactionInstruction({
-    programId: PROGRAM_ID,
+    programId: requireProgramId(),
     keys: [
       { pubkey: wallet.publicKey, isSigner: true, isWritable: true },
       { pubkey: spacePda, isSigner: false, isWritable: true },
@@ -216,12 +230,7 @@ export async function createSpaceOnChain(params: {
   });
 
   const txSig = await sendAndConfirmInstruction(connection, wallet, ix);
-
-  return {
-    txSig,
-    solscanUrl: getSolscanUrl(txSig),
-    spacePda: spacePda.toBase58(),
-  };
+  return { txSig, solscanUrl: getSolscanUrl(txSig), spacePda: spacePda.toBase58() };
 }
 
 export async function mintPassOnChain(params: {
@@ -232,7 +241,7 @@ export async function mintPassOnChain(params: {
   holderPubkey?: string;
   durationSeconds?: number;
   transferable?: boolean;
-}): Promise<{ txSig: string; solscanUrl: string; passPda: string }> {
+}): Promise<{ txSig: string; solscanUrl: string | null; passPda: string }> {
   const {
     connection,
     wallet,
@@ -243,19 +252,25 @@ export async function mintPassOnChain(params: {
     transferable = true,
   } = params;
 
-  if (!wallet) {
-    throw new Error('Connect your wallet on Devnet first.');
+  if (!wallet) throw new Error('Connect your wallet on Devnet first.');
+  if (!Number.isSafeInteger(durationSeconds) || durationSeconds <= 0) {
+    throw new Error('Pass duration must be a positive whole number of seconds.');
   }
-
+  validateContractString(spaceId, 'Space ID');
+  validateContractString(passId, 'Pass ID');
+  const holder = holderPubkey ? parseSolanaAddress(holderPubkey, 'Pass holder wallet') : wallet.publicKey;
   const spacePda = deriveSpacePda(wallet.publicKey, spaceId);
   const passPda = derivePassPda(spacePda, passId);
-  const holder = holderPubkey ? new PublicKey(holderPubkey) : wallet.publicKey;
+
+  if (USE_MOCK) {
+    await new Promise((resolve) => setTimeout(resolve, 600));
+    return { txSig: MOCK_TX_ID, solscanUrl: null, passPda: 'MOCK-PASS-NOT-ON-CHAIN' };
+  }
 
   const now = Math.floor(Date.now() / 1000);
   const validFrom = BigInt(now - 60);
   const validUntil = BigInt(now + durationSeconds);
-
-  const discriminator = await getAnchorDiscriminator('mint_pass');
+  const discriminator = await getInstructionDiscriminator('mintPass');
   const data = concatBytes([
     discriminator,
     encodeString(passId),
@@ -265,7 +280,7 @@ export async function mintPassOnChain(params: {
   ]);
 
   const ix = new TransactionInstruction({
-    programId: PROGRAM_ID,
+    programId: requireProgramId(),
     keys: [
       { pubkey: wallet.publicKey, isSigner: true, isWritable: true },
       { pubkey: spacePda, isSigner: false, isWritable: false },
@@ -278,19 +293,66 @@ export async function mintPassOnChain(params: {
   });
 
   const txSig = await sendAndConfirmInstruction(connection, wallet, ix);
+  return { txSig, solscanUrl: getSolscanUrl(txSig), passPda: passPda.toBase58() };
+}
 
-  return {
-    txSig,
-    solscanUrl: getSolscanUrl(txSig),
-    passPda: passPda.toBase58(),
-  };
+export function buildTransferPassInstruction(params: {
+  holder: PublicKey;
+  newHolder: PublicKey;
+  passPda: PublicKey;
+  discriminator: Uint8Array;
+}): TransactionInstruction {
+  return new TransactionInstruction({
+    programId: requireProgramId(),
+    keys: [
+      { pubkey: params.holder, isSigner: true, isWritable: false },
+      { pubkey: params.newHolder, isSigner: false, isWritable: false },
+      { pubkey: params.passPda, isSigner: false, isWritable: true },
+    ],
+    data: Buffer.from(params.discriminator),
+  });
+}
+
+export function validateTransferRecipient(holder: PublicKey, recipient: string): PublicKey {
+  const newHolder = parseSolanaAddress(recipient, 'Recipient wallet');
+  if (newHolder.equals(holder)) {
+    throw new Error('Recipient wallet must be different from the connected holder wallet.');
+  }
+  return newHolder;
+}
+
+export async function transferPassOnChain(params: {
+  connection: Connection;
+  wallet: AnchorWallet | undefined;
+  passPda: PublicKey;
+  newHolder: string;
+  onTransactionSent?: (txSig: string) => void;
+}): Promise<{ txSig: string; solscanUrl: string }> {
+  if (USE_MOCK) {
+    throw new Error('P2P transfer is unavailable in MOCK mode because no real pass or transaction exists.');
+  }
+  if (!params.wallet) throw new Error('Connect the wallet that currently holds this pass.');
+  const newHolder = validateTransferRecipient(params.wallet.publicKey, params.newHolder);
+
+  const discriminator = await getInstructionDiscriminator('transferPass');
+  const ix = buildTransferPassInstruction({
+    holder: params.wallet.publicKey,
+    newHolder,
+    passPda: params.passPda,
+    discriminator,
+  });
+  const txSig = await sendAndConfirmInstruction(
+    params.connection,
+    params.wallet,
+    ix,
+    params.onTransactionSent
+  );
+  return { txSig, solscanUrl: getSolscanUrl(txSig) };
 }
 
 export async function unlockAndSplitOnChain(params: {
   connection: Connection;
   wallet: AnchorWallet | undefined;
-  spaceId?: string;
-  passId?: string;
   spacePda?: PublicKey;
   passPda?: PublicKey;
   providerPubkey?: PublicKey;
@@ -305,8 +367,6 @@ export async function unlockAndSplitOnChain(params: {
   const {
     connection,
     wallet,
-    spaceId = 'SOMOS-ROOM-01',
-    passId = 'PASS-DEMO-01',
     spacePda,
     passPda,
     providerPubkey,
@@ -319,62 +379,49 @@ export async function unlockAndSplitOnChain(params: {
     onTransactionSent,
   } = params;
 
-  const holderStr = wallet?.publicKey.toBase58() || '7xK9mP4vQ2nR8sT1wY5zB3cF6hJ9kL2mN4pQ8rS3fA2';
+  validatePositiveSolAmount(amountSol);
+  const holderStr = wallet?.publicKey.toBase58() || 'MOCK-NO-CONNECTED-WALLET';
   const providerAmount = Number(((amountSol * split.providerBps) / 10000).toFixed(4));
   const ownerAmount = Number(((amountSol * split.ownerBps) / 10000).toFixed(4));
   const treasuryAmount = Number((amountSol - providerAmount - ownerAmount).toFixed(4));
 
   if (USE_MOCK) {
     await new Promise((resolve) => setTimeout(resolve, 900));
-    const txSig = generateMockSig();
-    const event: AccessLogEvent = {
-      id: crypto.randomUUID(),
+    return {
+      id: `mock-${crypto.randomUUID()}`,
       device_id: deviceId,
-      space_name: spaceName,
+      space_name: `MOCK — ${spaceName}`,
       holder: holderStr,
-      tx_sig: txSig,
-      solscan_url: getSolscanUrl(txSig),
+      tx_sig: MOCK_TX_ID,
+      solscan_url: null,
       amount_sol: amountSol,
-      split: {
-        provider: providerAmount,
-        owner: ownerAmount,
-        treasury: treasuryAmount,
-      },
+      split: { provider: providerAmount, owner: ownerAmount, treasury: treasuryAmount },
       timestamp: Math.floor(Date.now() / 1000),
     };
-    return event;
   }
 
-  if (!wallet) {
-    throw new Error('Connect a Solana wallet on Devnet first.');
+  if (!wallet) throw new Error('Connect the Solana wallet that holds this pass.');
+  if (!spacePda || !passPda || !providerPubkey || !ownerPubkey || !treasuryPubkey) {
+    throw new Error('The real AccessPass and SpaceConfig accounts are required for unlock_and_split.');
   }
 
-  const resolvedOwner = ownerPubkey || wallet.publicKey;
-  const resolvedSpacePda = spacePda || deriveSpacePda(resolvedOwner, spaceId);
-  const resolvedPassPda = passPda || derivePassPda(resolvedSpacePda, passId);
-  const resolvedProvider = providerPubkey || wallet.publicKey;
-  const resolvedTreasury = treasuryPubkey || wallet.publicKey;
-
-  const discriminator = await getAnchorDiscriminator('unlock_and_split');
-  const data = Buffer.from(discriminator);
-
+  const discriminator = await getInstructionDiscriminator('unlockAndSplit');
   const ix = new TransactionInstruction({
-    programId: PROGRAM_ID,
+    programId: requireProgramId(),
     keys: [
       { pubkey: wallet.publicKey, isSigner: true, isWritable: true },
-      { pubkey: resolvedSpacePda, isSigner: false, isWritable: false },
-      { pubkey: resolvedPassPda, isSigner: false, isWritable: true },
-      { pubkey: resolvedProvider, isSigner: false, isWritable: true },
-      { pubkey: resolvedOwner, isSigner: false, isWritable: true },
-      { pubkey: resolvedTreasury, isSigner: false, isWritable: true },
+      { pubkey: spacePda, isSigner: false, isWritable: false },
+      { pubkey: passPda, isSigner: false, isWritable: true },
+      { pubkey: providerPubkey, isSigner: false, isWritable: true },
+      { pubkey: ownerPubkey, isSigner: false, isWritable: true },
+      { pubkey: treasuryPubkey, isSigner: false, isWritable: true },
       { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
     ],
-    data,
+    data: Buffer.from(discriminator),
   });
 
   const txSig = await sendAndConfirmInstruction(connection, wallet, ix, onTransactionSent);
-
-  const event: AccessLogEvent = {
+  return {
     id: txSig,
     device_id: deviceId,
     space_name: spaceName,
@@ -382,13 +429,7 @@ export async function unlockAndSplitOnChain(params: {
     tx_sig: txSig,
     solscan_url: getSolscanUrl(txSig),
     amount_sol: amountSol,
-    split: {
-      provider: providerAmount,
-      owner: ownerAmount,
-      treasury: treasuryAmount,
-    },
+    split: { provider: providerAmount, owner: ownerAmount, treasury: treasuryAmount },
     timestamp: Math.floor(Date.now() / 1000),
   };
-
-  return event;
 }

@@ -9,7 +9,7 @@ import {
 } from './lockState';
 
 interface DigitalTwinLockProps {
-  deviceId: string;
+  deviceId: string | null;
   latestEvent: AccessLogEvent | null;
   lockState: LockState;
   dispatch: React.Dispatch<LockAction>;
@@ -30,7 +30,7 @@ export const DigitalTwinLock: React.FC<DigitalTwinLockProps> = ({
   // Only an authenticated Relay Worker integration may supply this authorization.
   // A confirmed Solana transaction or an access_logs row is never enough to open.
   useEffect(() => {
-    if (!relayAuthorization) return;
+    if (!relayAuthorization || !deviceId) return;
     dispatch({
       type: 'relay-authorized',
       authorization: relayAuthorization,
@@ -42,7 +42,7 @@ export const DigitalTwinLock: React.FC<DigitalTwinLockProps> = ({
   // access_logs is a proof-of-presence history feed, not an opening command.
   useEffect(() => {
     const client = supabase;
-    if (!client) return;
+    if (!client || !deviceId) return;
 
     const channel = client
       .channel(`proof-history-${deviceId}`)
@@ -133,7 +133,7 @@ export const DigitalTwinLock: React.FC<DigitalTwinLockProps> = ({
           <p className="text-xs font-semibold uppercase tracking-wider text-slate-400">
             Hardware Digital Twin
           </p>
-          <p className="font-mono text-sm font-bold text-white">{deviceId}</p>
+          <p className="break-all font-mono text-sm font-bold text-white">{deviceId ?? 'NO DEVICE SELECTED'}</p>
         </div>
         <span
           className={`inline-flex items-center gap-1.5 rounded-full px-2.5 py-1 text-xs font-semibold ${
@@ -183,7 +183,7 @@ export const DigitalTwinLock: React.FC<DigitalTwinLockProps> = ({
             <span className="text-slate-400">
               {USE_MOCK ? 'Mock transaction — not on-chain' : 'Last Confirmed Solana TX'}
             </span>
-            {!USE_MOCK && (
+            {!USE_MOCK && latestEvent.solscan_url && (
               <a
                 href={latestEvent.solscan_url}
                 target="_blank"
