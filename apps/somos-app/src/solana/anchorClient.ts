@@ -57,6 +57,33 @@ export interface TransactionResult {
 
 export const getSolscanUrl = (txSig: string): string => getSolscanTransactionUrl(txSig);
 
+export interface UnlockAttemptIdentity {
+  txSig: string;
+  blockhash: string;
+  lastValidBlockHeight: number;
+}
+export type UnlockLifecycleEvent =
+  | { kind: 'wallet-rejected' | 'not-sent' }
+  | { kind: 'signed' | 'sent' | 'unknown'; attempt: UnlockAttemptIdentity };
+// Only unlock_and_split publishes here; existing mobile callbacks remain unchanged.
+const unlockLifecycleListeners = new Set<(event: UnlockLifecycleEvent) => void>();
+export function observeUnlockLifecycle(listener: (event: UnlockLifecycleEvent) => void): () => void {
+  unlockLifecycleListeners.add(listener);
+  return () => { unlockLifecycleListeners.delete(listener); };
+}
+function publishUnlockLifecycle(event: UnlockLifecycleEvent): void {
+  for (const listener of unlockLifecycleListeners) listener(event);
+}
+
+export async function waitForTransactionResponse<T>(response: Promise<T>, timeoutMs = 30_000): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    return await Promise.race([response, new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Error('Timeout RPC: resultado desconhecido; verifique a solicitação anterior sem reenviar.')), timeoutMs);
+    })]);
+  } finally { if (timer) clearTimeout(timer); }
+}
+
 function validateContractString(value: string, label: string): void {
   const length = new TextEncoder().encode(value).length;
   if (length === 0 || length > 32) {
@@ -127,7 +154,8 @@ export async function sendAndConfirmInstruction(
   wallet: AnchorWallet,
   instruction: TransactionInstruction,
   onTransactionSent?: (txSig: string) => void,
-  onTransactionPrepared?: () => void
+  onTransactionPrepared?: () => void,
+  onLifecycle?: (event: UnlockLifecycleEvent) => void
 ): Promise<string> {
   await assertDevnetConnection(connection);
   await assertProgramExecutable(connection, instruction.programId);
@@ -139,21 +167,43 @@ export async function sendAndConfirmInstruction(
   }).add(instruction);
 
   onTransactionPrepared?.();
-  const signedTx = await wallet.signTransaction(tx);
-  let txSig: string;
+  let signedTx: Transaction;
   try {
-    txSig = await connection.sendRawTransaction(signedTx.serialize(), { skipPreflight: false, preflightCommitment: 'confirmed' });
+    signedTx = await wallet.signTransaction(tx);
   } catch (error) {
-    // RPC failure can occur after acceptance. Retain the signed transaction identity for recovery.
-    if (signedTx.signature) onTransactionSent?.(utils.bytes.bs58.encode(signedTx.signature));
+    const rejected = (error instanceof Error && /reject|cancel|declin/i.test(error.message)) ||
+      (typeof error === 'object' && error !== null && 'code' in error && error.code === 4001);
+    onLifecycle?.({ kind: rejected ? 'wallet-rejected' : 'not-sent' });
     throw error;
   }
+  let bytes: Buffer;
+  let attempt: UnlockAttemptIdentity;
+  try {
+    bytes = signedTx.serialize();
+    if (!signedTx.signature) throw new Error('Missing signed transaction identity.');
+    if (signedTx.recentBlockhash !== blockhash) throw new Error('Wallet changed the transaction blockhash.');
+    attempt = { txSig: utils.bytes.bs58.encode(signedTx.signature), blockhash, lastValidBlockHeight };
+  } catch (error) {
+    onLifecycle?.({ kind: 'not-sent' });
+    throw error;
+  }
+  onLifecycle?.({ kind: 'signed', attempt });
+  let txSig: string;
+  try {
+    txSig = await waitForTransactionResponse(connection.sendRawTransaction(bytes, { skipPreflight: false, preflightCommitment: 'confirmed', maxRetries: 0 }));
+    if (txSig !== attempt.txSig) throw new Error('RPC returned a different transaction signature.');
+  } catch (error) {
+    // A failed response cannot prove acceptance or rejection. Never label it as sent.
+    onLifecycle?.({ kind: 'unknown', attempt });
+    throw error;
+  }
+  onLifecycle?.({ kind: 'sent', attempt });
   onTransactionSent?.(txSig);
 
-  const confirmation = await connection.confirmTransaction(
+  const confirmation = await waitForTransactionResponse(connection.confirmTransaction(
     { signature: txSig, blockhash, lastValidBlockHeight },
     'confirmed'
-  );
+  ));
   if (confirmation.value.err) {
     throw new Error(`Solana transaction ${txSig} failed during confirmation.`);
   }
@@ -431,7 +481,7 @@ export async function unlockAndSplitOnChain(params: {
     data: Buffer.from(discriminator),
   });
 
-  const txSig = await sendAndConfirmInstruction(connection, wallet, ix, onTransactionSent, onTransactionPrepared);
+  const txSig = await sendAndConfirmInstruction(connection, wallet, ix, onTransactionSent, onTransactionPrepared, publishUnlockLifecycle);
   return {
     id: txSig,
     device_id: deviceId,

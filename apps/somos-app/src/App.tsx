@@ -10,7 +10,7 @@ import { UserPassView } from './components/mobile/UserPassView';
 import { AdminDashboard } from './components/admin/AdminDashboard';
 import { canStartUnlock, RELAY_TIMEOUT_MS, initialLockState, lockReducer, type LockAction } from './components/twin/lockState';
 import { InstallAppButton } from './components/pwa/InstallAppButton';
-import { USE_MOCK, type AccessLogEvent } from './solana/anchorClient';
+import { USE_MOCK, observeUnlockLifecycle, type AccessLogEvent } from './solana/anchorClient';
 import { useSolanaNetwork } from './solana/useSolanaNetwork';
 
 type ViewMode = 'mobile' | 'admin' | 'split';
@@ -29,6 +29,7 @@ export const App: React.FC = () => {
     lockRef.current = lockReducer(lockRef.current, action);
     rawDispatch(action);
   }, []);
+  useEffect(() => observeUnlockLifecycle((event) => lockDispatch({ type: 'transaction-lifecycle', event })), [lockDispatch]);
   const { publicKey } = useWallet();
   const { connection } = useConnection();
   const walletKey = publicKey?.toBase58() ?? 'disconnected';
@@ -56,15 +57,16 @@ export const App: React.FC = () => {
   }, [lockState.phase, lockState.submittedTxSig, lockState.countdown, lockDispatch]);
   const recoverUnlock = async () => {
     const snapshot = lockRef.current;
-    if (!snapshot.submittedTxSig || !['timeout', 'failed'].includes(snapshot.phase)) return;
+    const txSig = snapshot.attempt?.txSig ?? snapshot.submittedTxSig;
+    if (!txSig || !['timeout', 'failed'].includes(snapshot.phase)) return;
     lockDispatch({ type: 'recovery-started' });
     try {
       if (USE_MOCK) { lockDispatch({ type: 'mock-recovery', mock: true }); return; }
       const request = requestRef.current;
-      const result = request ? await verifyPreviousUnlock(connection, snapshot.submittedTxSig, request.passPda, request.holder) : 'unresolved';
+      const result = request ? await verifyPreviousUnlock(connection, txSig, request.passPda, request.holder, snapshot.attempt) : 'unresolved';
       if (result === 'consumed' && request) markConsumed(request.passPda.toBase58());
-      lockDispatch({ type: 'recovery-result', txSig: snapshot.submittedTxSig, result });
-    } catch { lockDispatch({ type: 'recovery-result', txSig: snapshot.submittedTxSig, result: 'unresolved' }); }
+      lockDispatch({ type: 'recovery-result', txSig, result });
+    } catch { lockDispatch({ type: 'recovery-result', txSig, result: 'unresolved' }); }
   };
   const networkStatus = useSolanaNetwork();
 
@@ -202,8 +204,8 @@ export const App: React.FC = () => {
       <main className="mx-auto max-w-7xl px-4 py-6">
         {!USE_MOCK && programError && <p role="alert" className="mb-4 break-words text-sm text-red-300">{programError}</p>}
         {(lockState.error || ['timeout', 'failed', 'checking'].includes(lockState.phase)) && <div role="status" className="mb-4 space-y-2 text-sm text-amber-300">
-          <p>{USE_MOCK ? 'MOCK — nenhuma transação real. ' : ''}{lockState.error}</p>
-          {lockState.submittedTxSig && ['timeout', 'failed', 'checking'].includes(lockState.phase) && <button type="button" disabled={lockState.phase === 'checking'} onClick={() => void recoverUnlock()} className="rounded border border-current px-3 py-2 text-xs disabled:opacity-50">{lockState.phase === 'checking' ? 'Verificando…' : USE_MOCK ? 'Encerrar solicitação MOCK (sem transação real)' : 'Verificar solicitação anterior — sem reenviar transação'}</button>}
+          <p>{USE_MOCK ? 'MOCK — nenhuma transação real. ' : ''}{lockState.submission === 'wallet-rejected' ? 'Assinatura rejeitada na carteira; nenhuma transação enviada. ' : lockState.submission === 'not-sent' ? 'Falha antes do envio; nenhuma transação enviada. ' : lockState.submission === 'unknown' ? 'Resultado do envio desconhecido; nova tentativa bloqueada até verificação segura. ' : ''}{lockState.error}</p>
+          {(lockState.submittedTxSig || lockState.attempt) && ['timeout', 'failed', 'checking'].includes(lockState.phase) && <button type="button" disabled={lockState.phase === 'checking'} onClick={() => void recoverUnlock()} className="rounded border border-current px-3 py-2 text-xs disabled:opacity-50">{lockState.phase === 'checking' ? 'Verificando…' : USE_MOCK ? 'Encerrar solicitação MOCK (sem transação real)' : 'Verificar solicitação anterior — sem reenviar transação'}</button>}
         </div>}
         {view === 'mobile' && <UserPassView key={`passes-${walletKey}`} {...userPassProps} />}
         {view === 'admin' && (

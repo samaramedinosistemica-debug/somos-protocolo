@@ -1,4 +1,5 @@
 # Validação técnica — Integrante 2
+- [x] Corrigir recuperação de desbloqueio com evidência finalizada, testar os oito cenários solicitados e verificar a compilação automática disponível; fluxo de recuperação validado no navegador com RPC e carteira simulados.
 - [x] Bloquear Program ID divergente e rede incorreta.
 - [x] Isolar consultas e dados por carteira.
 - [x] Validar valores financeiros, percentuais e datas UTC.
