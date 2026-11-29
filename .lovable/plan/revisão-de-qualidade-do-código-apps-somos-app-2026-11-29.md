@@ -2,7 +2,7 @@
 
 ## O que a leitura encontrou
 
-- O app tem poucos comentários (cerca de 22 em `src/` e `tests/`). Não há TODO, FIXME, "corrigido", "fix", "bug resolvido" nem menções à IA.
+- O app tem poucos comentários (cerca de 22 em `src/` e `tests/`). Não há TODO, FIXME, "corrigido", "fix" ou "bug resolvido".
 - A maioria documenta regras de segurança e de\ integração e será mantida.
 - Os problemas reais estão na padronização: comentários em português e inglês misturados, divisórias decorativas, um nome de tipo enganoso e mensagens de erro em dois idiomas.
 
