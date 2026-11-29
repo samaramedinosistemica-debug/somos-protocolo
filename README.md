@@ -1,41 +1,29 @@
-# Somos Preview Bridge
+# SOMOS Protocol
 
-Repositório oficial:
-https://github.com/josemichaelsilva-web/somos-protocol.git
+Monorepo do SOMOS Protocol. A plataforma controla o acesso a espaços físicos com passes registrados na blockchain Solana (Devnet).
 
-Conecte diretamente a este repositório, utilizando a branch feat/frontend.
+## Estrutura
 
-Antes de qualquer alteração:
+| Pasta | Conteúdo |
+| --- | --- |
+| `apps/somos-app` | Aplicação web (Vite, React, TypeScript, Tailwind), com as telas de usuário, administração e Digital Twin da fechadura |
+| `packages/shared-idl` | IDL compartilhado do programa on-chain |
+| `programs/somos-access` | Programa Solana (Anchor) |
+| `services/relay-worker` | Serviço que leva os eventos on-chain até o dispositivo |
+| `firmware/esp32-smartlock` | Firmware da fechadura (ESP32) |
+| `docs` | Documentação do projeto |
 
-Verifique se conseguiu acessar o repositório.
-
-Confirme que encontrou a branch feat/frontend.
-
-Identifique a estrutura atual de apps/somos-app/.
-
-Confirme se o projeto pode ser importado e conectado ao preview.
-
-Confirme se a integração permitirá sincronizar alterações com essa mesma branch.
-
-Aguarde minha confirmação antes de iniciar modificações.
-
-This project was built with [Lovable](https://lovable.dev).
-
-## Build with Lovable
-
-Continue developing this project in the [Lovable editor](https://lovable.dev/projects/f156b2b5-7453-43a7-85e2-312e386e3251).
-
-- **Ship faster**: describe what you want to build and Lovable handles the code.
-- **Stay in sync**: every change made in Lovable is committed straight to this repository.
-- **Full ownership**: this code is yours. Push to `main` on GitHub and your changes sync back into Lovable, ready for your next prompt.
-
-## Development
-
-Prefer working locally? You need Node.js and npm — [install with nvm](https://github.com/nvm-sh/nvm#installing-and-updating).
+## Desenvolvimento do app
 
 ```sh
-git clone <this-repository-url>
-cd <repository-name>
-npm i
-npm run dev
+bun install
+bun run dev      # servidor local na porta 8080
+bun run build    # build de produção em dist/
+```
+
+Testes do app:
+
+```sh
+cd apps/somos-app
+bun test
 ```
