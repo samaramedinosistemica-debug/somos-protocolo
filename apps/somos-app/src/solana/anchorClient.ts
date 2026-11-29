@@ -91,9 +91,7 @@ function validateContractString(value: string, label: string): void {
   }
 }
 
-// =========================
-// BORSH & ANCHOR HELPERS (WEB3.JS PURO)
-// =========================
+// Borsh and Anchor encoding helpers (plain web3.js).
 
 async function getAnchorDiscriminator(instructionName: string): Promise<Uint8Array> {
   const preimage = new TextEncoder().encode(`global:${instructionName}`);
@@ -227,9 +225,7 @@ export const derivePassPda = (spacePda: PublicKey, passId: string): PublicKey =>
   return pda;
 };
 
-// =========================
-// INSTRUÇÕES ON-CHAIN
-// =========================
+// On-chain instructions.
 
 export async function createSpaceOnChain(params: {
   connection: Connection;

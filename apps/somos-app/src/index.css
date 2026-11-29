@@ -2,7 +2,7 @@
 @tailwind components;
 @tailwind utilities;
 
-/* Ajuste limpo do botão padrão do Solana Wallet Adapter */
+/* Brand override for the default Solana Wallet Adapter button. */
 .wallet-adapter-button-trigger {
   background-color: #9945ff !important;
   border-radius: 0.75rem !important;

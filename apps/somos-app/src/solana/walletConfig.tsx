@@ -16,7 +16,7 @@ export const WalletConfig: React.FC<WalletConfigProps> = ({ children }) => {
     []
   );
 
-  // Wallet Standard detecta Phantom, Solflare, Backpack e Solana Mobile automaticamente
+  // Wallet Standard auto-detects Phantom, Solflare, Backpack and Solana Mobile.
   const wallets = useMemo(() => [], []);
 
   return (

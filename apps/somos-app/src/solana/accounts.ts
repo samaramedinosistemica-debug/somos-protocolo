@@ -173,7 +173,7 @@ export function getPassStatus(pass: AccessPassAccount, nowSeconds = Math.floor(D
   return 'active';
 }
 
-interface ProgramAccountFixture {
+interface RawProgramAccount {
   pubkey: PublicKey;
   account: { data: Uint8Array };
 }
@@ -185,13 +185,13 @@ interface ReadAccountsParams {
 
 async function readProgramAccounts(
   params: ReadAccountsParams
-): Promise<{ accounts: ProgramAccountFixture[]; programId: PublicKey }> {
+): Promise<{ accounts: RawProgramAccount[]; programId: PublicKey }> {
   const programId = params.programId ?? requireProgramId();
   await assertDevnetConnection(params.connection);
   await assertProgramExecutable(params.connection, programId);
   const accounts = (await params.connection.getProgramAccounts(programId, {
     commitment: 'confirmed',
-  })) as unknown as ProgramAccountFixture[];
+  })) as unknown as RawProgramAccount[];
   return { accounts, programId };
 }
 
