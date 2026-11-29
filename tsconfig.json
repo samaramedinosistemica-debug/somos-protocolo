@@ -1,0 +1,4 @@
+{
+  "extends": "./apps/somos-app/tsconfig.json",
+  "include": ["apps/somos-app/src"]
+}
