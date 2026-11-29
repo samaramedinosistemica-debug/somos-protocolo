@@ -40,7 +40,6 @@ export interface AccessLogEvent {
     owner: number;
     treasury: number;
   };
-  pulse_seconds: number;
   timestamp: number;
 }
 
@@ -54,10 +53,6 @@ const generateMockSig = (): string => {
     result += chars.charAt(Math.floor(Math.random() * chars.length));
   }
   return result;
-};
-
-export const emitLocalUnlockEvent = (payload: AccessLogEvent): void => {
-  window.dispatchEvent(new CustomEvent<AccessLogEvent>('somos:lock-opened', { detail: payload }));
 };
 
 // =========================
@@ -114,7 +109,8 @@ function concatBytes(chunks: Uint8Array[]): Buffer {
 async function sendAndConfirmInstruction(
   connection: Connection,
   wallet: AnchorWallet,
-  instruction: TransactionInstruction
+  instruction: TransactionInstruction,
+  onTransactionSent?: (txSig: string) => void
 ): Promise<string> {
   const { blockhash, lastValidBlockHeight } = await connection.getLatestBlockhash('confirmed');
   const tx = new Transaction({
@@ -127,6 +123,7 @@ async function sendAndConfirmInstruction(
     skipPreflight: false,
     preflightCommitment: 'confirmed',
   });
+  onTransactionSent?.(txSig);
 
   await connection.confirmTransaction(
     { signature: txSig, blockhash, lastValidBlockHeight },
@@ -303,6 +300,7 @@ export async function unlockAndSplitOnChain(params: {
   spaceName: string;
   amountSol: number;
   split: SplitConfig;
+  onTransactionSent?: (txSig: string) => void;
 }): Promise<AccessLogEvent> {
   const {
     connection,
@@ -318,6 +316,7 @@ export async function unlockAndSplitOnChain(params: {
     spaceName,
     amountSol,
     split,
+    onTransactionSent,
   } = params;
 
   const holderStr = wallet?.publicKey.toBase58() || '7xK9mP4vQ2nR8sT1wY5zB3cF6hJ9kL2mN4pQ8rS3fA2';
@@ -341,10 +340,8 @@ export async function unlockAndSplitOnChain(params: {
         owner: ownerAmount,
         treasury: treasuryAmount,
       },
-      pulse_seconds: 5,
       timestamp: Math.floor(Date.now() / 1000),
     };
-    emitLocalUnlockEvent(event);
     return event;
   }
 
@@ -375,7 +372,7 @@ export async function unlockAndSplitOnChain(params: {
     data,
   });
 
-  const txSig = await sendAndConfirmInstruction(connection, wallet, ix);
+  const txSig = await sendAndConfirmInstruction(connection, wallet, ix, onTransactionSent);
 
   const event: AccessLogEvent = {
     id: txSig,
@@ -390,10 +387,8 @@ export async function unlockAndSplitOnChain(params: {
       owner: ownerAmount,
       treasury: treasuryAmount,
     },
-    pulse_seconds: 5,
     timestamp: Math.floor(Date.now() / 1000),
   };
 
-  emitLocalUnlockEvent(event);
   return event;
 }

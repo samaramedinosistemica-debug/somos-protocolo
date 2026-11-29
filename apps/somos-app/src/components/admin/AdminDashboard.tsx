@@ -7,17 +7,22 @@ import {
   type AccessLogEvent,
 } from '../../solana/anchorClient';
 import { DigitalTwinLock } from '../twin/DigitalTwinLock';
+import type { LockAction, LockState } from '../twin/lockState';
 
 interface AdminDashboardProps {
   logs: AccessLogEvent[];
   latestEvent: AccessLogEvent | null;
   onNewLog: (event: AccessLogEvent) => void;
+  lockState: LockState;
+  lockDispatch: React.Dispatch<LockAction>;
 }
 
 export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   logs,
   latestEvent,
   onNewLog,
+  lockState,
+  lockDispatch,
 }) => {
   const { connection } = useConnection();
   const wallet = useAnchorWallet();
@@ -84,6 +89,11 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         <DigitalTwinLock
           deviceId="ESP32-MILAGRES-01"
           latestEvent={latestEvent}
+          lockState={lockState}
+          dispatch={lockDispatch}
+          // No compatible Relay Worker event exists yet. Replace null only with
+          // an authenticated source after its authorization contract is agreed.
+          relayAuthorization={null}
           onRealtimeEvent={onNewLog}
         />
 

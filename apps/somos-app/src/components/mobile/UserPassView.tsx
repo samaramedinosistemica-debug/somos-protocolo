@@ -10,13 +10,27 @@ import {
   ShieldCheck,
   Sparkles,
 } from 'lucide-react';
-import { unlockAndSplitOnChain, type AccessLogEvent } from '../../solana/anchorClient';
+import {
+  unlockAndSplitOnChain,
+  USE_MOCK,
+  type AccessLogEvent,
+} from '../../solana/anchorClient';
 
 interface UserPassViewProps {
-  onUnlockSuccess: (event: AccessLogEvent) => void;
+  onUnlockStart: () => void;
+  onTransactionSent: (txSig: string) => void;
+  onTransactionConfirmed: (event: AccessLogEvent) => void;
+  onUnlockError: (message: string) => void;
+  unlockDisabled: boolean;
 }
 
-export const UserPassView: React.FC<UserPassViewProps> = ({ onUnlockSuccess }) => {
+export const UserPassView: React.FC<UserPassViewProps> = ({
+  onUnlockStart,
+  onTransactionSent,
+  onTransactionConfirmed,
+  onUnlockError,
+  unlockDisabled,
+}) => {
   const { connection } = useConnection();
   const wallet = useAnchorWallet();
 
@@ -29,8 +43,10 @@ export const UserPassView: React.FC<UserPassViewProps> = ({ onUnlockSuccess }) =
   const [transferMsg, setTransferMsg] = useState<string | null>(null);
 
   const handleUnlock = async () => {
+    if (unlockDisabled) return;
     setError(null);
     setUnlocking(true);
+    onUnlockStart();
     try {
       const event = await unlockAndSplitOnChain({
         connection,
@@ -43,12 +59,20 @@ export const UserPassView: React.FC<UserPassViewProps> = ({ onUnlockSuccess }) =
           ownerBps: 2500,
           treasuryBps: 500,
         },
+        onTransactionSent,
       });
       setLastTx(event);
       setPassUsed(true);
-      onUnlockSuccess(event);
+      onTransactionConfirmed(event);
     } catch (err) {
-      setError(err instanceof Error ? err.message : 'Transaction failed on Solana Devnet.');
+      const message =
+        err instanceof Error
+          ? err.message
+          : USE_MOCK
+            ? 'Mock transaction failed.'
+            : 'Transaction failed on Solana Devnet.';
+      setError(message);
+      onUnlockError(message);
     } finally {
       setUnlocking(false);
     }
@@ -65,10 +89,14 @@ export const UserPassView: React.FC<UserPassViewProps> = ({ onUnlockSuccess }) =
   return (
     <div className="mx-auto max-w-md space-y-5">
       <div className="rounded-2xl border border-slate-800 bg-[#111827] p-5 shadow-2xl">
-        <div className="mb-4 flex items-center justify-between">
-          <span className="inline-flex items-center gap-1.5 rounded-full bg-[#14F195]/10 px-3 py-1 text-xs font-semibold text-[#14F195]">
+        <div className="mb-4 flex items-center justify-between gap-3">
+          <span
+            className={`inline-flex items-center gap-1.5 rounded-full px-3 py-1 text-xs font-semibold ${
+              USE_MOCK ? 'bg-amber-500/10 text-amber-400' : 'bg-[#14F195]/10 text-[#14F195]'
+            }`}
+          >
             <ShieldCheck className="h-3.5 w-3.5" />
-            ACTIVE ON-CHAIN PASS
+            {USE_MOCK ? 'MOCK PASS — SIMULAÇÃO' : 'ACTIVE ON-CHAIN PASS'}
           </span>
           <span className="font-mono text-xs text-slate-400">Token-2022 / PDA</span>
         </div>
@@ -92,32 +120,41 @@ export const UserPassView: React.FC<UserPassViewProps> = ({ onUnlockSuccess }) =
           </div>
         </div>
 
-        <div className="mt-4 flex items-center justify-between rounded-xl border border-slate-800/80 bg-slate-900/50 px-3 py-2 text-xs">
+        <div className="mt-4 flex items-center justify-between gap-3 rounded-xl border border-slate-800/80 bg-slate-900/50 px-3 py-2 text-xs">
           <span className="text-slate-400">Pass Status</span>
-          <span className={`font-semibold ${passUsed ? 'text-amber-400' : 'text-[#14F195]'}`}>
-            {passUsed ? 'USED (PROOF-OF-PRESENCE LOGGED)' : 'AUTHORIZED & TRANSFERABLE'}
+          <span className={`text-right font-semibold ${passUsed ? 'text-amber-400' : 'text-[#14F195]'}`}>
+            {passUsed
+              ? USE_MOCK
+                ? 'SIMULATED — PASS NOT USED ON-CHAIN'
+                : 'USED — TX CONFIRMED; WAITING RELAY'
+              : 'AUTHORIZED & TRANSFERABLE'}
           </span>
         </div>
 
         <button
           onClick={handleUnlock}
-          disabled={unlocking}
+          disabled={unlocking || unlockDisabled}
           className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#9945FF] to-[#14F195] px-5 py-4 text-base font-bold text-slate-950 shadow-lg shadow-[#14F195]/10 transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-50"
         >
           {unlocking ? (
             <>
               <Sparkles className="h-5 w-5 animate-spin" />
-              Confirming on Solana Devnet...
+              {USE_MOCK ? 'Simulating transaction (MOCK)...' : 'Confirming Solana transaction...'}
+            </>
+          ) : unlockDisabled ? (
+            <>
+              <LockOpen className="h-5 w-5" />
+              RELAY PULSE IN PROGRESS
             </>
           ) : passUsed ? (
             <>
               <LockOpen className="h-5 w-5" />
-              TEST UNLOCK AGAIN (DEMO)
+              {USE_MOCK ? 'RUN MOCK AGAIN' : 'REQUEST UNLOCK AGAIN'}
             </>
           ) : (
             <>
               <Lock className="h-5 w-5" />
-              UNLOCK DOOR & SPLIT PAYMENT
+              {USE_MOCK ? 'SIMULATE TX & RELAY REQUEST (MOCK)' : 'UNLOCK DOOR & SPLIT PAYMENT'}
             </>
           )}
         </button>
@@ -165,21 +202,25 @@ export const UserPassView: React.FC<UserPassViewProps> = ({ onUnlockSuccess }) =
       </div>
 
       {lastTx && (
-        <div className="rounded-2xl border border-[#14F195]/30 bg-[#14F195]/5 p-4">
-          <div className="flex items-center justify-between">
-            <span className="flex items-center gap-1.5 text-xs font-bold text-[#14F195]">
+        <div className="rounded-2xl border border-amber-500/30 bg-amber-500/5 p-4">
+          <div className="flex items-center justify-between gap-3">
+            <span className="flex items-center gap-1.5 text-xs font-bold text-amber-400">
               <KeyRound className="h-4 w-4" />
-              DOOR UNLOCKED • ATOMIC SPLIT SETTLED
+              {USE_MOCK
+                ? 'MOCK TRANSACTION • NO REAL DOOR COMMAND'
+                : 'SOLANA TX CONFIRMED • AGUARDANDO CONFIRMAÇÃO DO RELAY'}
             </span>
-            <a
-              href={lastTx.solscan_url}
-              target="_blank"
-              rel="noreferrer"
-              className="inline-flex items-center gap-1 text-xs font-semibold text-white underline decoration-[#14F195]"
-            >
-              Solscan
-              <ExternalLink className="h-3 w-3" />
-            </a>
+            {!USE_MOCK && (
+              <a
+                href={lastTx.solscan_url}
+                target="_blank"
+                rel="noreferrer"
+                className="inline-flex shrink-0 items-center gap-1 text-xs font-semibold text-white underline decoration-[#14F195]"
+              >
+                Solscan
+                <ExternalLink className="h-3 w-3" />
+              </a>
+            )}
           </div>
           <div className="mt-3 grid grid-cols-3 gap-2 text-center text-xs">
             <div className="rounded-lg bg-[#090D16] p-2">
@@ -196,7 +237,7 @@ export const UserPassView: React.FC<UserPassViewProps> = ({ onUnlockSuccess }) =
             </div>
           </div>
           <p className="mt-2 truncate font-mono text-[11px] text-slate-400">
-            TX: {lastTx.tx_sig}
+            {USE_MOCK ? 'SIMULATED TX' : 'TX'}: {lastTx.tx_sig}
           </p>
         </div>
       )}
