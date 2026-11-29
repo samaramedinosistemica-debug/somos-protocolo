@@ -17,7 +17,8 @@ import {
   USE_MOCK,
   type AccessLogEvent,
 } from '../../solana/anchorClient';
-import { splitPercentagesToBps } from '../../solana/validation';
+import { useWalletQuery } from '../../solana/useWalletQuery';
+import { formatLamports, splitPercentagesToBps } from '../../solana/validation';
 import { DigitalTwinLock } from '../twin/DigitalTwinLock';
 import type { LockAction, LockState } from '../twin/lockState';
 
@@ -57,32 +58,12 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
   const [statusMsg, setStatusMsg] = useState<string | null>(null);
   const [statusUrl, setStatusUrl] = useState<string | null>(null);
   const [statusError, setStatusError] = useState(false);
-  const [spaces, setSpaces] = useState<SpaceConfigAccount[]>([]);
-  const [spacesLoading, setSpacesLoading] = useState(false);
-  const [spacesError, setSpacesError] = useState<string | null>(null);
 
-  const refreshSpaces = useCallback(async () => {
-    if (USE_MOCK) return;
-    if (!wallet) {
-      setSpaces([]);
-      setSpacesError(null);
-      return;
-    }
-    setSpacesLoading(true);
-    setSpacesError(null);
-    try {
-      setSpaces(await fetchOwnedSpaces({ connection, owner: wallet.publicKey }));
-    } catch (error) {
-      setSpaces([]);
-      setSpacesError(error instanceof Error ? error.message : 'Failed to read SpaceConfig accounts.');
-    } finally {
-      setSpacesLoading(false);
-    }
+  const readSpaces = useCallback(async (): Promise<SpaceConfigAccount[]> => {
+    if (!wallet) return [];
+    return fetchOwnedSpaces({ connection, owner: wallet.publicKey });
   }, [connection, wallet]);
-
-  useEffect(() => {
-    void refreshSpaces();
-  }, [refreshSpaces]);
+  const { data: spaces, loading: spacesLoading, error: spacesError, refresh: refreshSpaces } = useWalletQuery(wallet?.publicKey.toBase58() ?? null, readSpaces, !USE_MOCK);
 
   const handleCreateSpace = async (event: React.FormEvent) => {
     event.preventDefault();
@@ -97,7 +78,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
         wallet,
         spaceId,
         deviceId,
-        priceSol: Number(priceSol),
+        priceSol,
         providerPubkey,
         treasuryPubkey,
         split,
@@ -412,7 +393,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                   </div>
                   <div className="mt-3 grid gap-2 text-slate-400 sm:grid-cols-2">
                     <p>Device: <span className="font-mono text-slate-200">{space.deviceId}</span></p>
-                    <p>Price: <span className="font-mono text-slate-200">{Number(space.priceLamports) / 1_000_000_000} SOL</span></p>
+                    <p>Price: <span className="font-mono text-slate-200">{formatLamports(space.priceLamports)} SOL</span></p>
                     <p>Provider: <span className="font-mono text-slate-200">{shortAddress(space.providerPubkey.toBase58())}</span> ({space.providerBps / 100}%)</p>
                     <p>Space: <span className="font-mono text-slate-200">{shortAddress(space.ownerPubkey.toBase58())}</span> ({space.ownerBps / 100}%)</p>
                     <p>Treasury: <span className="font-mono text-slate-200">{shortAddress(space.treasuryPubkey.toBase58())}</span> ({space.treasuryBps / 100}%)</p>
@@ -434,7 +415,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
           <div className="mb-4 flex items-center justify-between gap-3">
             <h3 className="flex items-center gap-2 text-sm font-bold text-white">
               <Activity className="h-4 w-4 text-[#14F195]" />
-              {USE_MOCK ? 'Simulated Event Feed (MOCK)' : 'Proof-of-Presence History (Solana Devnet)'}
+              {USE_MOCK ? 'Simulated Event Feed (MOCK)' : 'Histórico de solicitações (Solana Devnet)'}
             </h3>
             <span className="rounded-md bg-slate-800 px-2 py-1 font-mono text-xs text-slate-300">
               {logs.length} events
@@ -475,7 +456,7 @@ export const AdminDashboard: React.FC<AdminDashboardProps> = ({
                     <span>Device: {log.device_id}</span>
                     <span>Holder: {shortAddress(log.holder)}</span>
                     <span className={USE_MOCK ? 'text-amber-400' : 'text-[#14F195]'}>
-                      {USE_MOCK ? 'Simulated split' : 'Split'}: {log.split.provider} / {log.split.owner} / {log.split.treasury} SOL
+                      {log.estimated_lamports ? <>Estimativa exata, NÃO comprovante de pagamento: {formatLamports(log.estimated_lamports.provider)} / {formatLamports(log.estimated_lamports.owner)} / {formatLamports(log.estimated_lamports.treasury)} SOL</> : log.split && USE_MOCK ? <>Divisão simulada: {log.split.provider} / {log.split.owner} / {log.split.treasury} SOL</> : 'Pagamento não verificado pelo frontend'}
                     </span>
                   </div>
                 </article>

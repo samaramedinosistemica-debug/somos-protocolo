@@ -1,3 +1,4 @@
+import { validatePassDates, validateBasisPointSplit } from './validation';
 import { Connection, PublicKey } from '@solana/web3.js';
 import { requireProgramId } from './config';
 import { assertDevnetConnection, assertProgramExecutable } from './network';
@@ -116,6 +117,7 @@ export function decodeAccessPass(
   const passId = reader.readString();
   const validFrom = reader.readI64();
   const validUntil = reader.readI64();
+  validatePassDates(validFrom, validUntil);
   const isUsed = reader.readBool();
   const transferable = reader.readBool();
   const bump = reader.readU8();
@@ -143,6 +145,7 @@ export function decodeSpaceConfig(
   const providerBps = reader.readU16();
   const ownerBps = reader.readU16();
   const treasuryBps = reader.readU16();
+  validateBasisPointSplit({ providerBps, ownerBps, treasuryBps });
   const priceLamports = reader.readU64();
   const spaceId = reader.readString();
   const deviceId = reader.readString();
@@ -205,7 +208,7 @@ async function readSpacesByAddress(
     const accounts = await connection.getMultipleAccountsInfo(chunk, 'confirmed');
     accounts.forEach((data, index) => {
       const address = chunk[index];
-      if (!data || !address || !hasDiscriminator(data.data, discriminator)) return;
+      if (!data || !address || !data.owner.equals(requireProgramId()) || !hasDiscriminator(data.data, discriminator)) return;
       const space = { ...decodeSpaceConfig(data.data, discriminator), publicKey: address };
       spaces.set(address.toBase58(), space);
     });
@@ -253,4 +256,13 @@ export async function fetchOwnedSpaces(params: {
     spaces.push({ ...decoded, publicKey: item.pubkey });
   }
   return spaces;
+}
+
+export async function readVerifiedPass(connection: Connection, address: PublicKey): Promise<AccessPassAccount> {
+  const programId = requireProgramId();
+  await assertDevnetConnection(connection);
+  await assertProgramExecutable(connection, programId);
+  const account = await connection.getAccountInfo(address, 'confirmed');
+  if (!account || !account.owner.equals(programId)) throw new Error('AccessPass oficial indisponível. Operação bloqueada.');
+  return { ...decodeAccessPass(account.data, await getAccountDiscriminator('AccessPass')), publicKey: address };
 }

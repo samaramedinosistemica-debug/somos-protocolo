@@ -16,7 +16,7 @@ const authorization: RelayAuthorization = {
 
 function awaitingRelay(): LockState {
   const signing = lockReducer(initialLockState, { type: 'unlock-started' });
-  return lockReducer(signing, { type: 'transaction-confirmed', txSig: TX_SIG });
+  return lockReducer(lockReducer(signing, { type: 'transaction-confirmed', txSig: TX_SIG }), { type: 'await-relay' });
 }
 
 describe('Digital Twin lock authorization', () => {
@@ -26,7 +26,8 @@ describe('Digital Twin lock authorization', () => {
     const confirmed = lockReducer(sent, { type: 'transaction-confirmed', txSig: TX_SIG });
 
     expect(sent.phase).toBe('transaction-sent');
-    expect(confirmed.phase).toBe('awaiting-relay');
+    expect(confirmed.phase).toBe('transaction-confirmed');
+    expect(lockReducer(confirmed, { type: 'await-relay' }).phase).toBe('awaiting-relay');
     expect(confirmed.countdown).toBe(0);
   });
 
@@ -38,8 +39,11 @@ describe('Digital Twin lock authorization', () => {
       mock: false,
     });
 
-    expect(opened.phase).toBe('open');
-    expect(opened.countdown).toBe(RELAY_PULSE_SECONDS);
+    expect(opened.phase).toBe('authorized');
+    expect(opened.countdown).toBe(0);
+    const door = lockReducer(opened, { type: 'open-authorized-door' });
+    expect(door.phase).toBe('open');
+    expect(door.countdown).toBe(5);
   });
 
   it('rejects Relay authorization before Solana confirmation', () => {
@@ -93,6 +97,7 @@ describe('Digital Twin lock authorization', () => {
       mock: false,
     });
 
+    state = lockReducer(state, { type: 'open-authorized-door' });
     for (let second = 0; second < RELAY_PULSE_SECONDS; second += 1) {
       state = lockReducer(state, { type: 'countdown-tick' });
     }

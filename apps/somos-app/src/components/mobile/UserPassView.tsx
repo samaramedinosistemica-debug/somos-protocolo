@@ -7,14 +7,18 @@ import {
   USE_MOCK,
   type AccessLogEvent,
 } from '../../solana/anchorClient';
+import { useWalletQuery } from '../../solana/useWalletQuery';
+import type { PublicKey } from '@solana/web3.js';
 import { RealPassCard } from './RealPassCard';
 
 interface UserPassViewProps {
-  onUnlockStart: () => void;
+  onUnlockStart: (context?: { passPda: PublicKey; holder: PublicKey }) => boolean;
+  onTransactionPrepared: () => void;
   onTransactionSent: (txSig: string) => void;
   onTransactionConfirmed: (event: AccessLogEvent) => void;
   onUnlockError: (message: string) => void;
   unlockDisabled: boolean;
+  consumedPasses: string[];
 }
 
 interface TransferConfirmation {
@@ -25,16 +29,15 @@ interface TransferConfirmation {
 
 export const UserPassView: React.FC<UserPassViewProps> = ({
   onUnlockStart,
+  onTransactionPrepared,
   onTransactionSent,
   onTransactionConfirmed,
   onUnlockError,
   unlockDisabled,
+  consumedPasses,
 }) => {
   const { connection } = useConnection();
   const wallet = useAnchorWallet();
-  const [records, setRecords] = useState<WalletPassRecord[]>([]);
-  const [loading, setLoading] = useState(false);
-  const [readError, setReadError] = useState<string | null>(null);
   const [transferResult, setTransferResult] = useState<TransferConfirmation | null>(null);
 
   // Mock-only presentation state. These values are never represented as chain data.
@@ -43,36 +46,16 @@ export const UserPassView: React.FC<UserPassViewProps> = ({
   const [mockTx, setMockTx] = useState<AccessLogEvent | null>(null);
   const [mockError, setMockError] = useState<string | null>(null);
 
-  const refreshPasses = useCallback(async () => {
-    if (USE_MOCK) return;
-    if (!wallet) {
-      setRecords([]);
-      setReadError(null);
-      setLoading(false);
-      return;
-    }
-
-    setLoading(true);
-    setReadError(null);
-    try {
-      const result = await fetchWalletPasses({ connection, holder: wallet.publicKey });
-      setRecords(result);
-    } catch (error) {
-      setRecords([]);
-      setReadError(error instanceof Error ? error.message : 'Failed to read AccessPass accounts from Solana RPC.');
-    } finally {
-      setLoading(false);
-    }
+  const readPasses = useCallback(async (): Promise<WalletPassRecord[]> => {
+    if (!wallet) return [];
+    return fetchWalletPasses({ connection, holder: wallet.publicKey });
   }, [connection, wallet]);
-
-  useEffect(() => {
-    void refreshPasses();
-  }, [refreshPasses]);
+  const { data: records, loading, error: readError, refresh: refreshPasses } = useWalletQuery(wallet?.publicKey.toBase58() ?? null, readPasses, !USE_MOCK);
 
   const handleMockUnlock = async () => {
+    if (mockUnlocking || unlockDisabled || !onUnlockStart()) return;
     setMockError(null);
     setMockUnlocking(true);
-    onUnlockStart();
     try {
       const event = await unlockAndSplitOnChain({
         connection,
@@ -156,8 +139,9 @@ export const UserPassView: React.FC<UserPassViewProps> = ({
               <RealPassCard
                 key={record.pass.publicKey.toBase58()}
                 record={record}
-                unlockDisabled={unlockDisabled}
+                unlockDisabled={unlockDisabled || consumedPasses.includes(record.pass.publicKey.toBase58())}
                 onUnlockStart={onUnlockStart}
+                onTransactionPrepared={onTransactionPrepared}
                 onTransactionSent={onTransactionSent}
                 onTransactionConfirmed={onTransactionConfirmed}
                 onUnlockError={onUnlockError}
@@ -196,7 +180,7 @@ export const UserPassView: React.FC<UserPassViewProps> = ({
 
         <button
           onClick={() => void handleMockUnlock()}
-          disabled={mockUnlocking}
+          disabled={mockUnlocking || unlockDisabled}
           className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#9945FF] to-[#14F195] px-5 py-4 text-base font-bold text-slate-950 shadow-lg shadow-[#14F195]/10 transition hover:opacity-95 disabled:cursor-not-allowed disabled:opacity-50"
         >
           {mockUnlocking ? <Sparkles className="h-5 w-5 animate-spin" /> : <Lock className="h-5 w-5" />}

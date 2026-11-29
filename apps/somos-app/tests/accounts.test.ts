@@ -1,3 +1,4 @@
+import { DECLARED_PROGRAM_ID } from '../src/solana/programIdentity';
 import { describe, expect, it } from 'bun:test';
 import { Connection, PublicKey } from '@solana/web3.js';
 import {
@@ -54,7 +55,7 @@ const provider = new PublicKey(Uint8Array.from({ length: 32 }, () => 14));
 const treasury = new PublicKey(Uint8Array.from({ length: 32 }, () => 15));
 const spaceAddress = new PublicKey(Uint8Array.from({ length: 32 }, () => 16));
 const passAddress = new PublicKey(Uint8Array.from({ length: 32 }, () => 17));
-const programId = new PublicKey(Uint8Array.from({ length: 32 }, () => 18));
+const programId = new PublicKey(DECLARED_PROGRAM_ID);
 
 async function passData(passHolder: PublicKey, passId = 'PASS-REAL-1'): Promise<Uint8Array> {
   return concat([
@@ -119,7 +120,7 @@ describe('Anchor account reading', () => {
       getGenesisHash: async () => DEVNET_GENESIS_HASH,
       getAccountInfo: async () => ({ executable: true }),
       getProgramAccounts: async () => accounts,
-      getMultipleAccountsInfo: async () => [{ data: await spaceData() }],
+      getMultipleAccountsInfo: async () => [{ owner: programId, data: await spaceData() }],
     } as unknown as Connection;
 
     const result = await fetchWalletPasses({ connection, holder, programId });

@@ -1,3 +1,4 @@
+import { DECLARED_PROGRAM_ID } from '../src/solana/programIdentity';
 import { describe, expect, it } from 'bun:test';
 import { PublicKey } from '@solana/web3.js';
 import {
@@ -19,7 +20,7 @@ describe('Solana Devnet safeguards', () => {
   });
 
   it('rejects a declared Program ID that is not deployed and executable', async () => {
-    const programId = new PublicKey(Uint8Array.from({ length: 32 }, () => 21));
+    const programId = new PublicKey(DECLARED_PROGRAM_ID);
     await expect(
       assertProgramExecutable({ getAccountInfo: async () => null }, programId)
     ).rejects.toThrow('not an executable program');

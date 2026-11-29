@@ -1,3 +1,5 @@
+import { readVerifiedPass, getPassStatus } from './accounts';
+import { utils } from '@coral-xyz/anchor';
 import { Buffer } from 'buffer';
 import {
   Connection,
@@ -14,8 +16,9 @@ import {
   assertDevnetConnection,
   assertProgramExecutable,
   getSolscanTransactionUrl,
+  readChainTime,
 } from './network';
-import { parseSolanaAddress, type BasisPointSplit } from './validation';
+import { solToLamports, passValidity, estimateSplitLamports, validateBasisPointSplit, type BasisPointSplit, parseSolanaAddress } from './validation';
 
 export { PROGRAM_ID, USE_MOCK } from './config';
 
@@ -36,12 +39,14 @@ export interface AccessLogEvent {
   holder: string;
   tx_sig: string;
   solscan_url: string | null;
-  amount_sol: number;
+  amount_sol: number | null;
+  estimated_lamports?: { provider: string; owner: string; treasury: string };
+  accounting_source?: 'estimate-not-payment-proof';
   split: {
     provider: number;
     owner: number;
     treasury: number;
-  };
+  } | null;
   timestamp: number;
 }
 
@@ -56,12 +61,6 @@ function validateContractString(value: string, label: string): void {
   const length = new TextEncoder().encode(value).length;
   if (length === 0 || length > 32) {
     throw new Error(`${label} must contain between 1 and 32 UTF-8 bytes.`);
-  }
-}
-
-function validatePositiveSolAmount(value: number): void {
-  if (!Number.isFinite(value) || value <= 0) {
-    throw new Error('SOL amount must be a positive finite number.');
   }
 }
 
@@ -123,11 +122,12 @@ function concatBytes(chunks: Uint8Array[]): Buffer {
   return Buffer.from(result);
 }
 
-async function sendAndConfirmInstruction(
+export async function sendAndConfirmInstruction(
   connection: Connection,
   wallet: AnchorWallet,
   instruction: TransactionInstruction,
-  onTransactionSent?: (txSig: string) => void
+  onTransactionSent?: (txSig: string) => void,
+  onTransactionPrepared?: () => void
 ): Promise<string> {
   await assertDevnetConnection(connection);
   await assertProgramExecutable(connection, instruction.programId);
@@ -138,11 +138,16 @@ async function sendAndConfirmInstruction(
     recentBlockhash: blockhash,
   }).add(instruction);
 
+  onTransactionPrepared?.();
   const signedTx = await wallet.signTransaction(tx);
-  const txSig = await connection.sendRawTransaction(signedTx.serialize(), {
-    skipPreflight: false,
-    preflightCommitment: 'confirmed',
-  });
+  let txSig: string;
+  try {
+    txSig = await connection.sendRawTransaction(signedTx.serialize(), { skipPreflight: false, preflightCommitment: 'confirmed' });
+  } catch (error) {
+    // RPC failure can occur after acceptance. Retain the signed transaction identity for recovery.
+    if (signedTx.signature) onTransactionSent?.(utils.bytes.bs58.encode(signedTx.signature));
+    throw error;
+  }
   onTransactionSent?.(txSig);
 
   const confirmation = await connection.confirmTransaction(
@@ -181,7 +186,7 @@ export async function createSpaceOnChain(params: {
   wallet: AnchorWallet | undefined;
   spaceId: string;
   deviceId: string;
-  priceSol: number;
+  priceSol: string | number;
   providerPubkey: string;
   treasuryPubkey: string;
   split: SplitConfig;
@@ -189,12 +194,11 @@ export async function createSpaceOnChain(params: {
   const { connection, wallet, spaceId, deviceId, priceSol, providerPubkey, treasuryPubkey, split } =
     params;
 
-  if (split.providerBps + split.ownerBps + split.treasuryBps !== 10000) {
-    throw new Error('Split must equal exactly 10,000 basis points (100%).');
-  }
+  validateBasisPointSplit(split);
   validateContractString(spaceId, 'Space ID');
   validateContractString(deviceId, 'Device ID');
-  validatePositiveSolAmount(priceSol);
+  const priceLamports = solToLamports(priceSol);
+  estimateSplitLamports(priceLamports, split);
   const resolvedProvider = parseSolanaAddress(providerPubkey, 'Provider wallet');
   const resolvedTreasury = parseSolanaAddress(treasuryPubkey, 'Treasury wallet');
 
@@ -204,7 +208,6 @@ export async function createSpaceOnChain(params: {
   }
 
   if (!wallet) throw new Error('Connect your Phantom/Solflare wallet on Devnet first.');
-  const priceLamports = BigInt(Math.round(priceSol * 1_000_000_000));
   const spacePda = deriveSpacePda(wallet.publicKey, spaceId);
   const discriminator = await getInstructionDiscriminator('createSpace');
   const data = concatBytes([
@@ -267,9 +270,10 @@ export async function mintPassOnChain(params: {
     return { txSig: MOCK_TX_ID, solscanUrl: null, passPda: 'MOCK-PASS-NOT-ON-CHAIN' };
   }
 
-  const now = Math.floor(Date.now() / 1000);
-  const validFrom = BigInt(now - 60);
-  const validUntil = BigInt(now + durationSeconds);
+  await assertDevnetConnection(connection);
+  const validity = passValidity(await readChainTime(connection), durationSeconds);
+  const validFrom = BigInt(validity.from);
+  const validUntil = BigInt(validity.until);
   const discriminator = await getInstructionDiscriminator('mintPass');
   const data = concatBytes([
     discriminator,
@@ -333,6 +337,9 @@ export async function transferPassOnChain(params: {
   }
   if (!params.wallet) throw new Error('Connect the wallet that currently holds this pass.');
   const newHolder = validateTransferRecipient(params.wallet.publicKey, params.newHolder);
+  const currentPass = await readVerifiedPass(params.connection, params.passPda);
+  const chainTime = await readChainTime(params.connection);
+  if (!currentPass.holderPubkey.equals(params.wallet.publicKey) || currentPass.isUsed || !currentPass.transferable || chainTime > currentPass.validUntil) throw new Error('Transferência bloqueada: titular, consumo, validade ou permissão do passe mudou na blockchain.');
 
   const discriminator = await getInstructionDiscriminator('transferPass');
   const ix = buildTransferPassInstruction({
@@ -361,6 +368,8 @@ export async function unlockAndSplitOnChain(params: {
   deviceId: string;
   spaceName: string;
   amountSol: number;
+  amountLamports?: bigint;
+  onTransactionPrepared?: () => void;
   split: SplitConfig;
   onTransactionSent?: (txSig: string) => void;
 }): Promise<AccessLogEvent> {
@@ -377,13 +386,12 @@ export async function unlockAndSplitOnChain(params: {
     amountSol,
     split,
     onTransactionSent,
+    onTransactionPrepared,
   } = params;
 
-  validatePositiveSolAmount(amountSol);
+  const exactAmount = params.amountLamports ?? solToLamports(amountSol);
+  const estimates = estimateSplitLamports(exactAmount, split);
   const holderStr = wallet?.publicKey.toBase58() || 'MOCK-NO-CONNECTED-WALLET';
-  const providerAmount = Number(((amountSol * split.providerBps) / 10000).toFixed(4));
-  const ownerAmount = Number(((amountSol * split.ownerBps) / 10000).toFixed(4));
-  const treasuryAmount = Number((amountSol - providerAmount - ownerAmount).toFixed(4));
 
   if (USE_MOCK) {
     await new Promise((resolve) => setTimeout(resolve, 900));
@@ -395,7 +403,7 @@ export async function unlockAndSplitOnChain(params: {
       tx_sig: MOCK_TX_ID,
       solscan_url: null,
       amount_sol: amountSol,
-      split: { provider: providerAmount, owner: ownerAmount, treasury: treasuryAmount },
+      split: { provider: Number(estimates.provider) / 1e9, owner: Number(estimates.owner) / 1e9, treasury: Number(estimates.treasury) / 1e9 },
       timestamp: Math.floor(Date.now() / 1000),
     };
   }
@@ -405,6 +413,9 @@ export async function unlockAndSplitOnChain(params: {
     throw new Error('The real AccessPass and SpaceConfig accounts are required for unlock_and_split.');
   }
 
+  const currentPass = await readVerifiedPass(connection, passPda);
+  const chainTime = await readChainTime(connection);
+  if (!currentPass.holderPubkey.equals(wallet.publicKey) || !currentPass.spacePubkey.equals(spacePda) || getPassStatus(currentPass, chainTime) !== 'active') throw new Error('Desbloqueio bloqueado: passe consumido, fora da validade UTC ou titular/espaço divergente. Nenhuma nova transação será assinada.');
   const discriminator = await getInstructionDiscriminator('unlockAndSplit');
   const ix = new TransactionInstruction({
     programId: requireProgramId(),
@@ -420,7 +431,7 @@ export async function unlockAndSplitOnChain(params: {
     data: Buffer.from(discriminator),
   });
 
-  const txSig = await sendAndConfirmInstruction(connection, wallet, ix, onTransactionSent);
+  const txSig = await sendAndConfirmInstruction(connection, wallet, ix, onTransactionSent, onTransactionPrepared);
   return {
     id: txSig,
     device_id: deviceId,
@@ -428,8 +439,10 @@ export async function unlockAndSplitOnChain(params: {
     holder: wallet.publicKey.toBase58(),
     tx_sig: txSig,
     solscan_url: getSolscanUrl(txSig),
-    amount_sol: amountSol,
-    split: { provider: providerAmount, owner: ownerAmount, treasury: treasuryAmount },
+    amount_sol: null,
+    split: null,
+    estimated_lamports: estimates,
+    accounting_source: 'estimate-not-payment-proof',
     timestamp: Math.floor(Date.now() / 1000),
   };
 }

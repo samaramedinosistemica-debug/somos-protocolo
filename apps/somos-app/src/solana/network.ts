@@ -1,3 +1,4 @@
+import { assertOfficialProgramId } from './programIdentity';
 import type { Connection, PublicKey } from '@solana/web3.js';
 
 export const SOLANA_CLUSTER = 'devnet' as const;
@@ -20,10 +21,18 @@ export async function assertProgramExecutable(
   connection: Pick<Connection, 'getAccountInfo'>,
   programId: PublicKey
 ): Promise<void> {
+  assertOfficialProgramId(programId);
   const programAccount = await connection.getAccountInfo(programId, 'confirmed');
   if (!programAccount?.executable) {
     throw new Error(
       'The declared SOMOS Program ID is not an executable program on this Devnet RPC. Deployment must be confirmed by the on-chain owner.'
     );
   }
+}
+
+export async function readChainTime(connection: Pick<Connection, 'getSlot' | 'getBlockTime'>): Promise<number> {
+  const slot = await connection.getSlot('confirmed');
+  const time = await connection.getBlockTime(slot);
+  if (time === null || !Number.isSafeInteger(time) || time < 0) throw new Error('Horário UTC da blockchain indisponível. Operação bloqueada; não será usado o relógio do aparelho.');
+  return time;
 }

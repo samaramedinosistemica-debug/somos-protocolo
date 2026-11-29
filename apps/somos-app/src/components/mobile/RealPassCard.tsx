@@ -1,4 +1,5 @@
-import React, { useState } from 'react';
+import type { PublicKey } from '@solana/web3.js';
+import React, { useState, useRef, useEffect } from 'react';
 import { useAnchorWallet, useConnection } from '@solana/wallet-adapter-react';
 import { Clock, ExternalLink, KeyRound, Lock, RefreshCw, Send, ShieldCheck } from 'lucide-react';
 import {
@@ -21,7 +22,8 @@ interface TransferConfirmation {
 interface RealPassCardProps {
   record: WalletPassRecord;
   unlockDisabled: boolean;
-  onUnlockStart: () => void;
+  onUnlockStart: (context?: { passPda: PublicKey; holder: PublicKey }) => boolean;
+  onTransactionPrepared: () => void;
   onTransactionSent: (txSig: string) => void;
   onTransactionConfirmed: (event: AccessLogEvent) => void;
   onUnlockError: (message: string) => void;
@@ -29,7 +31,7 @@ interface RealPassCardProps {
   onTransferConfirmed: (result: TransferConfirmation) => void;
 }
 
-type TransactionPhase = 'idle' | 'signing' | 'sent' | 'confirmed' | 'failed';
+type TransactionPhase = 'prepared' | 'idle' | 'signing' | 'sent' | 'confirmed' | 'failed';
 
 const statusLabels: Record<PassStatus, string> = {
   upcoming: 'UPCOMING',
@@ -42,7 +44,8 @@ function formatTimestamp(timestamp: number): string {
   return new Date(timestamp * 1000).toLocaleString('pt-BR', {
     dateStyle: 'short',
     timeStyle: 'short',
-  });
+    timeZone: 'UTC',
+  }) + ' UTC';
 }
 
 function shortAddress(address: string): string {
@@ -53,6 +56,7 @@ export const RealPassCard: React.FC<RealPassCardProps> = ({
   record,
   unlockDisabled,
   onUnlockStart,
+  onTransactionPrepared,
   onTransactionSent,
   onTransactionConfirmed,
   onUnlockError,
@@ -62,7 +66,12 @@ export const RealPassCard: React.FC<RealPassCardProps> = ({
   const { connection } = useConnection();
   const wallet = useAnchorWallet();
   const { pass, space } = record;
-  const status = getPassStatus(pass);
+  const [now, setNow] = useState(Math.floor(Date.now() / 1000));
+  useEffect(() => { const timer = setInterval(() => setNow(Math.floor(Date.now() / 1000)), 1000); return () => clearInterval(timer); }, []);
+  const status = getPassStatus(pass, now);
+  const busy = useRef(false);
+  const mounted = useRef(true);
+  useEffect(() => { mounted.current = true; return () => { mounted.current = false; }; }, []);
 
   const [unlockPhase, setUnlockPhase] = useState<TransactionPhase>('idle');
   const [unlockResult, setUnlockResult] = useState<AccessLogEvent | null>(null);
@@ -72,16 +81,16 @@ export const RealPassCard: React.FC<RealPassCardProps> = ({
   const [transferPhase, setTransferPhase] = useState<TransactionPhase>('idle');
   const [transferError, setTransferError] = useState<string | null>(null);
 
-  const unlocking = unlockPhase === 'signing' || unlockPhase === 'sent';
+  const unlocking = unlockPhase === 'prepared' || unlockPhase === 'signing' || unlockPhase === 'sent';
   const transferring = transferPhase === 'signing' || transferPhase === 'sent';
   const canUnlock = status === 'active' && space?.isActive && !unlockDisabled && !unlocking;
   const canTransfer = pass.transferable && status !== 'used' && status !== 'expired';
 
   const handleUnlock = async () => {
-    if (!canUnlock || !space) return;
+    if (!canUnlock || !space || !wallet || busy.current || !onUnlockStart({ passPda: pass.publicKey, holder: wallet.publicKey })) return;
+    busy.current = true;
     setUnlockError(null);
     setUnlockPhase('signing');
-    onUnlockStart();
     try {
       const event = await unlockAndSplitOnChain({
         connection,
@@ -93,7 +102,9 @@ export const RealPassCard: React.FC<RealPassCardProps> = ({
         treasuryPubkey: space.treasuryPubkey,
         deviceId: space.deviceId,
         spaceName: space.spaceId,
-        amountSol: Number(space.priceLamports) / 1_000_000_000,
+        amountSol: 0,
+        amountLamports: space.priceLamports,
+        onTransactionPrepared: () => { setUnlockPhase('prepared'); onTransactionPrepared(); },
         split: {
           providerBps: space.providerBps,
           ownerBps: space.ownerBps,
@@ -107,17 +118,19 @@ export const RealPassCard: React.FC<RealPassCardProps> = ({
       setUnlockResult(event);
       setUnlockPhase('confirmed');
       onTransactionConfirmed(event);
-      await onChanged();
+      if (mounted.current) await onChanged();
     } catch (error) {
       const message = error instanceof Error ? error.message : 'Solana transaction failed or was cancelled.';
       setUnlockPhase('failed');
       setUnlockError(message);
       onUnlockError(message);
-    }
+    } finally { busy.current = false; }
   };
 
   const handleTransfer = async (event: React.FormEvent) => {
     event.preventDefault();
+    if (busy.current || !canTransfer || !wallet) return;
+    busy.current = true;
     setTransferError(null);
     setTransferPhase('signing');
     try {
@@ -131,14 +144,13 @@ export const RealPassCard: React.FC<RealPassCardProps> = ({
       setTransferPhase('confirmed');
       setRecipient('');
       setShowTransfer(false);
-      onTransferConfirmed({ passId: pass.passId, ...result });
-      await onChanged();
+      if (mounted.current) { onTransferConfirmed({ passId: pass.passId, ...result }); await onChanged(); }
     } catch (error) {
       setTransferPhase('failed');
       setTransferError(
         error instanceof Error ? error.message : 'Transfer failed or wallet signature was cancelled.'
       );
-    }
+    } finally { busy.current = false; }
   };
 
   return (
@@ -198,7 +210,7 @@ export const RealPassCard: React.FC<RealPassCardProps> = ({
         className="mt-5 flex w-full items-center justify-center gap-2 rounded-xl bg-gradient-to-r from-[#9945FF] to-[#14F195] px-5 py-4 text-sm font-bold text-slate-950 disabled:cursor-not-allowed disabled:opacity-50"
       >
         <Lock className="h-5 w-5" />
-        {unlockPhase === 'signing'
+        {unlockPhase === 'prepared' ? 'TRANSAÇÃO PREPARADA — AGUARDANDO ASSINATURA' : unlockPhase === 'signing'
           ? 'PREPARE / SIGN TRANSACTION'
           : unlockPhase === 'sent'
             ? 'TX SENT — CONFIRMING ON SOLANA'
@@ -219,7 +231,7 @@ export const RealPassCard: React.FC<RealPassCardProps> = ({
         <div className="mt-3 rounded-xl border border-amber-500/30 bg-amber-500/5 p-3 text-xs">
           <p className="flex items-center gap-1.5 font-bold text-amber-400">
             <KeyRound className="h-4 w-4" />
-            SOLANA TX CONFIRMED • AGUARDANDO CONFIRMAÇÃO DO RELAY
+            TRANSAÇÃO CONFIRMADA NA BLOCKCHAIN — NÃO AUTORIZA ABERTURA
           </p>
           {unlockResult.solscan_url && (
             <a

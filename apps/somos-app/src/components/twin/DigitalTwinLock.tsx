@@ -65,16 +65,12 @@ export const DigitalTwinLock: React.FC<DigitalTwinLockProps> = ({
     };
   }, [deviceId, onRealtimeEvent]);
 
-  useEffect(() => {
-    if (!isOpen) return;
-    const timer = setTimeout(() => dispatch({ type: 'countdown-tick' }), 1000);
-    return () => clearTimeout(timer);
-  }, [isOpen, lockState.countdown, dispatch]);
-
   const statusText = (() => {
     if (isOpen) return `OPEN — RELAY AUTHORIZED (${lockState.countdown}s)`;
 
     if (USE_MOCK) {
+      if (lockState.phase === 'timeout' || lockState.phase === 'checking') return 'LOCKED — MOCK: TIMEOUT / VERIFICAÇÃO, SEM ABERTURA REAL';
+      if (lockState.phase === 'transaction-confirmed') return 'LOCKED — MOCK: SIMULAÇÃO CONCLUÍDA';
       if (lockState.phase === 'signing') return 'LOCKED — MOCK: SIMULANDO TRANSAÇÃO';
       if (lockState.phase === 'awaiting-relay') {
         return 'LOCKED — MOCK: TRANSAÇÃO SIMULADA, SEM ABERTURA REAL';
@@ -84,6 +80,16 @@ export const DigitalTwinLock: React.FC<DigitalTwinLockProps> = ({
     }
 
     switch (lockState.phase) {
+      case 'authorized':
+        return 'AUTORIZAÇÃO RECEBIDA DO RELAY — INICIANDO ABERTURA';
+      case 'prepared':
+        return 'LOCKED — TRANSAÇÃO PREPARADA; AGUARDANDO ASSINATURA';
+      case 'transaction-confirmed':
+        return 'LOCKED — TRANSAÇÃO CONFIRMADA NA BLOCKCHAIN';
+      case 'timeout':
+        return 'LOCKED — TIMEOUT / VERIFICAÇÃO NECESSÁRIA';
+      case 'checking':
+        return 'LOCKED — VERIFICANDO SOLICITAÇÃO ANTERIOR';
       case 'signing':
         return 'LOCKED — PREPARING / SIGNING SOLANA TX';
       case 'transaction-sent':
@@ -91,7 +97,7 @@ export const DigitalTwinLock: React.FC<DigitalTwinLockProps> = ({
       case 'awaiting-relay':
         return 'LOCKED — AGUARDANDO CONFIRMAÇÃO DO RELAY WORKER';
       case 'failed':
-        return 'LOCKED — SOLANA TRANSACTION FAILED';
+        return 'LOCKED — FALHA; ABERTURA NÃO AUTORIZADA';
       case 'locked':
         return lockState.lastAuthorizationId
           ? 'LOCKED — RELAY PULSE COMPLETE'
@@ -102,7 +108,8 @@ export const DigitalTwinLock: React.FC<DigitalTwinLockProps> = ({
   })();
 
   const statusDetail = (() => {
-    if (isOpen) return 'Authenticated Relay Worker authorization received.';
+    if (isOpen) return 'AUTORIZAÇÃO RECEBIDA DO RELAY AUTENTICADO — PORTA ABERTA.';
+    if (lockState.error) return lockState.error;
     if (USE_MOCK && lockState.phase === 'awaiting-relay') {
       return 'Simulação concluída. Nenhuma transação ou abertura real foi executada.';
     }
